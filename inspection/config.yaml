@@ -1,10 +1,10 @@
-artifact_root: C:\Users\1\Desktop\commender-robotics\inspection\artifacts
+artifact_root: C:\Users\1\Desktop\commander-robotics\inspection\artifacts
 batch_size: 16
 classes:
 - OK
 - DEFECT
-data_root: C:\Users\1\Desktop\commender-robotics\inspection\data
+data_root: C:\Users\1\Desktop\commander-robotics\inspection\data
 epochs: 10
 image_size: 224
 learning_rate: 0.001
-project_root: C:\Users\1\Desktop\commender-robotics\inspection
+project_root: C:\Users\1\Desktop\commander-robotics\inspection
