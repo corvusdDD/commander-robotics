@@ -158,10 +158,22 @@ class ExecutionCoordinator:
         # 2. Execute recovery
         # ----------------------------------
 
-        report = self.failure_recovery.recover_robot_failure(
-            failed_robot_id=failed_robot_id,
-            current_time=simulation_time,
-        )
+        try:
+            report = self.failure_recovery.recover_robot_failure(
+                failed_robot_id=failed_robot_id,
+                current_time=simulation_time,
+            )
+
+        except Exception as error:
+            report = {
+                "component": "failure_recovery",
+                "status": "failed",
+                "failure_event": {
+                    "failed_robot_id": failed_robot_id,
+                    "current_time": simulation_time,
+                },
+                "error": str(error),
+            }
 
         # ----------------------------------
         # 3. Roll back if recovery failed

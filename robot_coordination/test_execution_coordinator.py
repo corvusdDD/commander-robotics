@@ -515,6 +515,103 @@ class TestExecutionCoordinator(unittest.TestCase):
             )
         )
 
+
+    def test_recovery_rolls_back_when_recovery_component_raises_after_mutation(self):
+        coordinator, robots, tasks = (
+            self.create_recovery_coordinator()
+        )
+
+        coordinator.initialize()
+
+        robot_snapshot = [
+            (robot.available_at, robot.failed)
+            for robot in robots
+        ]
+
+        task_snapshot = [
+            (task.status, task.completed_work)
+            for task in tasks
+        ]
+        old_schedule = coordinator.scheduler.current_schedule
+        old_occupancy = coordinator.scheduler.occupancy
+        old_occupancy_data = {
+            key: list(value)
+            for key, value in old_occupancy._occ.items()
+        }
+        old_current_time = coordinator.current_time
+        old_event_count = len(coordinator.get_event_history())
+
+        original_recovery = (
+            coordinator.failure_recovery.recover_robot_failure
+        )
+
+        def recover_then_raise(*args, **kwargs):
+            result = original_recovery(*args, **kwargs)
+
+            if result["status"] not in {"success", "partial"}:
+                raise AssertionError(
+                    "Test setup did not produce a successful recovery."
+                )
+
+            raise RuntimeError(
+                "Simulated exception after recovery mutation"
+            )
+
+        with patch.object(
+            coordinator.failure_recovery,
+            "recover_robot_failure",
+            side_effect=recover_then_raise
+        ):
+            report = coordinator.recover_robot_failure(
+                failed_robot_id="R1",
+                simulation_time=5
+            )
+
+        self.assertEqual(report["status"], "failed")
+        self.assertIn("Simulated exception", report["error"])
+
+        # All robot states must be restored.
+        for robot, snapshot in zip(robots, robot_snapshot):
+            self.assertEqual(
+                (robot.available_at, robot.failed),
+                snapshot
+            )
+
+        # All task states must be restored.
+        for task, snapshot in zip(tasks, task_snapshot):
+            self.assertEqual(
+                (task.status, task.completed_work),
+                snapshot
+            )
+
+        # Original schedule and occupancy must be restored.
+        self.assertIs(
+            coordinator.scheduler.current_schedule,
+            old_schedule
+        )
+        self.assertIs(
+            coordinator.schedule,
+            old_schedule
+        )
+        self.assertIs(
+            coordinator.scheduler.occupancy,
+            old_occupancy
+        )
+        self.assertEqual(
+            old_occupancy._occ,
+            old_occupancy_data
+        )
+
+        # Simulation time and event history must be unchanged.
+        self.assertEqual(
+            coordinator.current_time,
+            old_current_time
+        )
+        self.assertEqual(
+            len(coordinator.get_event_history()),
+            old_event_count
+        )
+
 if __name__ == "__main__":
     unittest.main()
 
