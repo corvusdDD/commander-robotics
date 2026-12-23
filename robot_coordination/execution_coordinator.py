@@ -303,13 +303,15 @@ class ExecutionCoordinator:
 
         self._require_initialized()
 
+        new_time = self.current_time
+
         if simulation_time is not None:
             if simulation_time < self.current_time:
                 raise ValueError(
                     "simulation_time cannot move backwards."
                 )
 
-            self.current_time = simulation_time
+            new_time = simulation_time
 
         assignment = self._get_assignment(task_id)
 
@@ -318,10 +320,14 @@ class ExecutionCoordinator:
                 f"Task has no current assignment: {task_id}"
             )
 
+        # Update task state before advancing simulation time.
         state = self.state_manager.update_progress(
             task_id,
             completed_work
         )
+
+        # Only advance time after the progress update succeeds.
+        self.current_time = new_time
 
         event_type = (
             "task_completed"

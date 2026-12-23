@@ -145,6 +145,38 @@ class TestExecutionCoordinator(unittest.TestCase):
 
         self.assertEqual(report["simulation_time"], 5)
 
+    def test_failed_progress_update_does_not_advance_time(self):
+        self.coordinator.initialize()
+
+        with self.assertRaises(ValueError):
+            self.coordinator.update_progress(
+                "UNKNOWN",
+                1,
+                simulation_time=5
+            )
+
+        report = self.coordinator.get_execution_report()
+
+        self.assertEqual(report["simulation_time"], 0.0)
+
+    def test_invalid_progress_does_not_advance_time(self):
+        self.coordinator.initialize()
+
+        with self.assertRaises(ValueError):
+            self.coordinator.update_progress(
+                "T1",
+                0,
+                simulation_time=5
+            )
+
+        report = self.coordinator.get_execution_report()
+
+        self.assertEqual(report["simulation_time"], 0.0)
+
+        state = self.coordinator.state_manager.get_task_state("T1")
+
+        self.assertEqual(state["completed_work"], 0)
+        self.assertEqual(state["status"], "pending")
     def test_completion_event_is_not_duplicated(self):
         self.coordinator.initialize()
         self.coordinator.start_task("T1")
