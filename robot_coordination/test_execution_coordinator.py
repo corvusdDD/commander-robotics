@@ -1,0 +1,488 @@
+﻿import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from robot_coordination.execution_coordinator import ExecutionCoordinator
+from robot_coordination.models import Robot, Zone, Task
+
+
+class TestExecutionCoordinator(unittest.TestCase):
+
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+
+        self.database_path = (
+            Path(self.temp_dir.name) / "test_execution.db"
+        )
+
+        self.robots = [
+            Robot(
+                robot_id="R1",
+                capabilities={"transport", "inspection"},
+                location="Z1"
+            )
+        ]
+
+        self.zones = {
+            "Z1": Zone(zone_id="Z1")
+        }
+
+        self.tasks = [
+            Task(
+                task_id="T1",
+                duration=10,
+                required_capabilities={"transport"},
+                zone="Z1"
+            )
+        ]
+
+        self.coordinator = ExecutionCoordinator(
+            robots=self.robots,
+            zones=self.zones,
+            tasks=self.tasks,
+            execution_id="TEST-EXEC-001",
+            database_path=self.database_path
+        )
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def create_recovery_coordinator(self):
+        robots = [
+            Robot(
+                robot_id="R1",
+                capabilities={"pick"},
+                location="A"
+            ),
+            Robot(
+                robot_id="R2",
+                capabilities={"pick", "inspect"},
+                location="B"
+            )
+        ]
+
+        zones = {
+            "A": Zone(zone_id="A", shared=True),
+            "B": Zone(zone_id="B", shared=True)
+        }
+
+        tasks = [
+            Task(
+                task_id="T1",
+                duration=10,
+                required_capabilities={"pick"},
+                zone="A",
+                priority=10
+            ),
+            Task(
+                task_id="T2",
+                duration=8,
+                required_capabilities={"inspect"},
+                zone="B",
+                priority=5
+            )
+        ]
+
+        coordinator = ExecutionCoordinator(
+            robots=robots,
+            zones=zones,
+            tasks=tasks,
+            execution_id="RECOVERY-TEST",
+            database_path=(
+                Path(self.temp_dir.name)
+                / "recovery_test.db"
+            )
+        )
+
+        return coordinator, robots, tasks
+
+    def test_initialize_creates_schedule_and_event(self):
+        report = self.coordinator.initialize()
+
+        self.assertTrue(self.coordinator.initialized)
+        self.assertEqual(report["summary"]["total_tasks"], 1)
+        self.assertEqual(report["event_count"], 1)
+
+        events = self.coordinator.get_event_history()
+
+        self.assertEqual(len(events), 1)
+        self.assertEqual(
+            events[0]["event_type"],
+            "execution_created"
+        )
+
+    def test_start_task_updates_state_and_logs_event(self):
+        self.coordinator.initialize()
+
+        state = self.coordinator.start_task("T1")
+
+        self.assertEqual(state["status"], "in_progress")
+
+        events = self.coordinator.get_event_history()
+
+        self.assertEqual(len(events), 2)
+        self.assertEqual(
+            events[-1]["event_type"],
+            "task_started"
+        )
+
+    def test_progress_update_records_incremental_work(self):
+        self.coordinator.initialize()
+        self.coordinator.start_task("T1")
+
+        state = self.coordinator.update_progress(
+            "T1",
+            4,
+            simulation_time=5
+        )
+
+        self.assertEqual(state["completed_work"], 4)
+        self.assertEqual(state["remaining_work"], 6)
+        self.assertEqual(state["status"], "in_progress")
+
+        report = self.coordinator.get_execution_report()
+
+        self.assertEqual(report["simulation_time"], 5)
+
+    def test_completion_event_is_not_duplicated(self):
+        self.coordinator.initialize()
+        self.coordinator.start_task("T1")
+
+        first = self.coordinator.complete_task("T1")
+        second = self.coordinator.complete_task("T1")
+
+        self.assertEqual(first["status"], "completed")
+        self.assertEqual(second["status"], "completed")
+
+        events = self.coordinator.get_event_history()
+
+        completion_events = [
+            event for event in events
+            if event["event_type"] == "task_completed"
+        ]
+
+        self.assertEqual(len(completion_events), 1)
+
+    def test_cannot_operate_before_initialization(self):
+        with self.assertRaises(RuntimeError):
+            self.coordinator.start_task("T1")
+
+    def test_cannot_initialize_twice(self):
+        self.coordinator.initialize()
+
+        with self.assertRaises(RuntimeError):
+            self.coordinator.initialize()
+
+    def test_robot_failure_reassigns_task_and_logs_events(self):
+        coordinator, robots, tasks = (
+            self.create_recovery_coordinator()
+        )
+
+        coordinator.initialize()
+
+        result = coordinator.recover_robot_failure(
+            failed_robot_id="R1",
+            simulation_time=0
+        )
+
+        self.assertEqual(result["status"], "success")
+        self.assertTrue(robots[0].failed)
+
+        # T1 should now be assigned to R2.
+        assignment = coordinator._get_assignment("T1")
+
+        self.assertIsNotNone(assignment)
+        self.assertEqual(assignment.robot_id, "R2")
+
+        # The coordinator should use the scheduler's new schedule.
+        self.assertIs(
+            coordinator.schedule,
+            coordinator.scheduler.current_schedule
+        )
+
+        events = coordinator.get_event_history()
+        event_types = [
+            event["event_type"]
+            for event in events
+        ]
+
+        self.assertIn("robot_failed", event_types)
+        self.assertIn("task_reassigned", event_types)
+
+        reassignment_event = next(
+            event for event in events
+            if event["event_type"] == "task_reassigned"
+        )
+
+        self.assertEqual(
+            reassignment_event["task_id"],
+            "T1"
+        )
+        self.assertEqual(
+            reassignment_event["robot_id"],
+            "R2"
+        )
+
+    def test_reassigned_task_can_start(self):
+        coordinator, robots, tasks = (
+            self.create_recovery_coordinator()
+        )
+
+        coordinator.initialize()
+
+        coordinator.recover_robot_failure(
+            failed_robot_id="R1",
+            simulation_time=0
+        )
+
+        state = coordinator.start_task("T1")
+
+        self.assertEqual(
+            state["status"],
+            "in_progress"
+        )
+
+        events = coordinator.get_event_history()
+
+        self.assertEqual(
+            events[-1]["event_type"],
+            "task_started"
+        )
+        self.assertEqual(
+            events[-1]["robot_id"],
+            "R2"
+        )
+    def test_partial_recovery_reports_unassigned_task(self):
+        robots = [
+            Robot(
+                robot_id="R1",
+                capabilities={"pick"},
+                location="A"
+            ),
+            Robot(
+                robot_id="R2",
+                capabilities={"inspect"},
+                location="B"
+            )
+        ]
+
+        zones = {
+            "A": Zone(zone_id="A", shared=True),
+            "B": Zone(zone_id="B", shared=True)
+        }
+
+        tasks = [
+            Task(
+                task_id="T1",
+                duration=10,
+                required_capabilities={"pick"},
+                zone="A"
+            ),
+            Task(
+                task_id="T2",
+                duration=8,
+                required_capabilities={"special_welding"},
+                zone="B"
+            )
+        ]
+
+        coordinator = ExecutionCoordinator(
+            robots=robots,
+            zones=zones,
+            tasks=tasks,
+            execution_id="PARTIAL-TEST",
+            database_path=(
+                Path(self.temp_dir.name)
+                / "partial_test.db"
+            )
+        )
+
+        coordinator.initialize()
+
+        result = coordinator.recover_robot_failure(
+            failed_robot_id="R1",
+            simulation_time=0
+        )
+
+        self.assertEqual(result["status"], "partial")
+
+        report = coordinator.get_execution_report()
+
+        self.assertGreater(
+            report["summary"]["failed_tasks"],
+            0
+        )
+
+        self.assertTrue(report["attention_required"])
+
+        events = coordinator.get_event_history()
+
+        self.assertTrue(
+            any(
+                event["event_type"] == "robot_failed"
+                for event in events
+            )
+        )
+
+    def test_recovery_preserves_completed_work(self):
+        coordinator, robots, tasks = (
+            self.create_recovery_coordinator()
+        )
+
+        coordinator.initialize()
+        coordinator.start_task("T1")
+
+        coordinator.update_progress(
+            "T1",
+            4,
+            simulation_time=4
+        )
+
+        result = coordinator.recover_robot_failure(
+            failed_robot_id="R1",
+            simulation_time=4
+        )
+
+        self.assertEqual(result["status"], "success")
+
+        state = coordinator.state_manager.get_task_state("T1")
+
+        self.assertEqual(state["completed_work"], 4)
+        self.assertEqual(state["remaining_work"], 6)
+        self.assertEqual(state["status"], "pending")
+
+        assignment = coordinator._get_assignment("T1")
+
+        self.assertIsNotNone(assignment)
+        self.assertEqual(assignment.robot_id, "R2")
+        self.assertEqual(
+            assignment.end - assignment.start,
+            6
+        )
+
+    def test_recovery_rejects_backward_simulation_time(self):
+        coordinator, robots, tasks = (
+            self.create_recovery_coordinator()
+        )
+
+        coordinator.initialize()
+        coordinator.start_task("T1")
+
+        coordinator.update_progress(
+            "T1",
+            2,
+            simulation_time=5
+        )
+
+        with self.assertRaises(ValueError):
+            coordinator.recover_robot_failure(
+                failed_robot_id="R1",
+                simulation_time=4
+            )
+
+        self.assertFalse(robots[0].failed)
+
+
+    def test_recovery_rolls_back_after_scheduling_exception(self):
+        coordinator, robots, tasks = (
+            self.create_recovery_coordinator()
+        )
+
+        coordinator.initialize()
+
+        robot_r1 = robots[0]
+        robot_r2 = robots[1]
+        task_t1 = tasks[0]
+
+        # Prepare a task with existing progress.
+        task_t1.status = "in_progress"
+        task_t1.completed_work = 3
+
+        # Use a sentinel availability value so that
+        # the test can detect whether it was modified.
+        robot_r2.available_at = 42
+
+        old_schedule = coordinator.scheduler.current_schedule
+        old_occupancy = coordinator.scheduler.occupancy
+        old_occupancy_data = {
+            key: list(value)
+            for key, value in old_occupancy._occ.items()
+        }
+        old_current_time = coordinator.current_time
+
+        old_events = coordinator.get_event_history()
+        old_event_count = len(old_events)
+
+        # Simulate a scheduling exception after recovery
+        # has already modified internal state.
+        with patch.object(
+            coordinator.scheduler,
+            "assign_task",
+            side_effect=RuntimeError(
+                "Simulated scheduling failure"
+            )
+        ):
+            report = coordinator.recover_robot_failure(
+                failed_robot_id="R1",
+                simulation_time=0
+            )
+
+        # Recovery must report failure.
+        self.assertEqual(report["status"], "failed")
+
+        # Robot states must be restored.
+        self.assertFalse(robot_r1.failed)
+        self.assertEqual(robot_r2.available_at, 42)
+
+        # Task state and completed work must be restored.
+        self.assertEqual(task_t1.status, "in_progress")
+        self.assertEqual(task_t1.completed_work, 3)
+
+        # Original schedule object must be preserved.
+        self.assertIs(
+            coordinator.scheduler.current_schedule,
+            old_schedule
+        )
+        self.assertIs(
+            coordinator.schedule,
+            old_schedule
+        )
+
+        # Original occupancy object and contents must be restored.
+        self.assertIs(
+            coordinator.scheduler.occupancy,
+            old_occupancy
+        )
+        self.assertEqual(
+            old_occupancy._occ,
+            old_occupancy_data
+        )
+
+        # Coordinator time must remain unchanged.
+        self.assertEqual(
+            coordinator.current_time,
+            old_current_time
+        )
+
+        # No successful recovery events may be recorded.
+        new_events = coordinator.get_event_history()
+
+        self.assertEqual(
+            len(new_events),
+            old_event_count
+        )
+
+        self.assertFalse(
+            any(
+                event["event_type"] in {
+                    "robot_failed",
+                    "task_reassigned"
+                }
+                for event in new_events[old_event_count:]
+            )
+        )
+
+if __name__ == "__main__":
+    unittest.main()
+
