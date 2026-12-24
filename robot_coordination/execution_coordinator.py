@@ -96,7 +96,7 @@ class ExecutionCoordinator:
             raise RuntimeError(
                 "Initialize execution before operating on tasks."
             )
-    
+
     def recover_robot_failure(
         self,
         failed_robot_id: str,
@@ -373,6 +373,7 @@ class ExecutionCoordinator:
             None
         )
 
+
     def start_task(self, task_id: str) -> dict:
         """Start a task that has a current robot assignment."""
 
@@ -399,17 +400,28 @@ class ExecutionCoordinator:
                 f"{assignment.robot_id}"
             )
 
+        task = self.state_manager.tasks[task_id]
+
+        previous_status = task.status
+        previous_completed_work = task.completed_work
+
         state = self.state_manager.start_task(task_id)
 
-        self.event_log.record_event(
-            event_type="task_started",
-            simulation_time=self.current_time,
-            task_id=task_id,
-            robot_id=assignment.robot_id,
-            details=state
-        )
+        try:
+            self.event_log.record_event(
+                event_type="task_started",
+                simulation_time=self.current_time,
+                task_id=task_id,
+                robot_id=assignment.robot_id,
+                details=state
+            )
+        except Exception:
+            task.status = previous_status
+            task.completed_work = previous_completed_work
+            raise
 
         return state
+
 
     def update_progress(
         self,
@@ -438,14 +450,16 @@ class ExecutionCoordinator:
                 f"Task has no current assignment: {task_id}"
             )
 
-        # Update task state before advancing simulation time.
+        task = self.state_manager.tasks[task_id]
+
+        previous_status = task.status
+        previous_completed_work = task.completed_work
+        previous_time = self.current_time
+
         state = self.state_manager.update_progress(
             task_id,
             completed_work
         )
-
-        # Only advance time after the progress update succeeds.
-        self.current_time = new_time
 
         event_type = (
             "task_completed"
@@ -453,15 +467,25 @@ class ExecutionCoordinator:
             else "progress_updated"
         )
 
-        self.event_log.record_event(
-            event_type=event_type,
-            simulation_time=self.current_time,
-            task_id=task_id,
-            robot_id=assignment.robot_id,
-            details=state
-        )
+        try:
+            self.event_log.record_event(
+                event_type=event_type,
+                simulation_time=new_time,
+                task_id=task_id,
+                robot_id=assignment.robot_id,
+                details=state
+            )
+        except Exception:
+            task.status = previous_status
+            task.completed_work = previous_completed_work
+            self.current_time = previous_time
+            raise
+
+        self.current_time = new_time
 
         return state
+
+
 
     def complete_task(self, task_id: str) -> dict:
         """Complete all remaining work for a task."""
@@ -484,17 +508,28 @@ class ExecutionCoordinator:
         if previous_state["status"] == "completed":
             return previous_state
 
+        task = self.state_manager.tasks[task_id]
+
+        previous_status = task.status
+        previous_completed_work = task.completed_work
+
         state = self.state_manager.complete_task(task_id)
 
-        self.event_log.record_event(
-            event_type="task_completed",
-            simulation_time=self.current_time,
-            task_id=task_id,
-            robot_id=assignment.robot_id,
-            details=state
-        )
+        try:
+            self.event_log.record_event(
+                event_type="task_completed",
+                simulation_time=self.current_time,
+                task_id=task_id,
+                robot_id=assignment.robot_id,
+                details=state
+            )
+        except Exception:
+            task.status = previous_status
+            task.completed_work = previous_completed_work
+            raise
 
         return state
+
 
     def get_execution_report(self) -> dict:
         """Return the current monitoring report."""

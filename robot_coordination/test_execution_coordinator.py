@@ -128,6 +128,39 @@ class TestExecutionCoordinator(unittest.TestCase):
             "task_started"
         )
 
+
+    def test_start_task_rolls_back_when_event_logging_fails(self):
+        self.coordinator.initialize()
+
+        original_state = self.coordinator.state_manager.get_task_state("T1")
+
+        with patch.object(
+            self.coordinator.event_log,
+            "record_event",
+            side_effect=RuntimeError("Simulated event write failure")
+        ):
+            with self.assertRaises(RuntimeError):
+                self.coordinator.start_task("T1")
+
+        restored_state = self.coordinator.state_manager.get_task_state("T1")
+
+        self.assertEqual(
+            restored_state["status"],
+            original_state["status"]
+        )
+        self.assertEqual(
+            restored_state["completed_work"],
+            original_state["completed_work"]
+        )
+
+        events = self.coordinator.get_event_history()
+
+        self.assertEqual(len(events), 1)
+        self.assertEqual(
+            events[0]["event_type"],
+            "execution_created"
+        )
+
     def test_progress_update_records_incremental_work(self):
         self.coordinator.initialize()
         self.coordinator.start_task("T1")
@@ -145,6 +178,97 @@ class TestExecutionCoordinator(unittest.TestCase):
         report = self.coordinator.get_execution_report()
 
         self.assertEqual(report["simulation_time"], 5)
+
+
+    def test_progress_update_rolls_back_when_event_logging_fails(self):
+        self.coordinator.initialize()
+        self.coordinator.start_task("T1")
+
+        original_state = self.coordinator.state_manager.get_task_state("T1")
+        original_time = self.coordinator.current_time
+
+        with patch.object(
+            self.coordinator.event_log,
+            "record_event",
+            side_effect=RuntimeError("Simulated event write failure")
+        ):
+            with self.assertRaises(RuntimeError):
+                self.coordinator.update_progress(
+                    "T1",
+                    4,
+                    simulation_time=5
+                )
+
+        restored_state = self.coordinator.state_manager.get_task_state("T1")
+
+        self.assertEqual(
+            restored_state["status"],
+            original_state["status"]
+        )
+        self.assertEqual(
+            restored_state["completed_work"],
+            original_state["completed_work"]
+        )
+        self.assertEqual(
+            self.coordinator.current_time,
+            original_time
+        )
+
+        events = self.coordinator.get_event_history()
+
+        self.assertEqual(len(events), 2)
+        self.assertEqual(
+            events[-1]["event_type"],
+            "task_started"
+        )
+
+
+    def test_progress_update_completion_rolls_back_when_event_logging_fails(self):
+        self.coordinator.initialize()
+        self.coordinator.start_task("T1")
+        self.coordinator.update_progress("T1", 4)
+
+        original_state = self.coordinator.state_manager.get_task_state("T1")
+        original_time = self.coordinator.current_time
+
+        with patch.object(
+            self.coordinator.event_log,
+            "record_event",
+            side_effect=RuntimeError("Simulated event write failure")
+        ):
+            with self.assertRaises(RuntimeError):
+                self.coordinator.update_progress(
+                    "T1",
+                    6,
+                    simulation_time=8
+                )
+
+        restored_state = self.coordinator.state_manager.get_task_state("T1")
+
+        self.assertEqual(
+            restored_state["status"],
+            "in_progress"
+        )
+        self.assertEqual(
+            restored_state["completed_work"],
+            original_state["completed_work"]
+        )
+        self.assertEqual(
+            restored_state["remaining_work"],
+            original_state["remaining_work"]
+        )
+        self.assertEqual(
+            self.coordinator.current_time,
+            original_time
+        )
+
+        events = self.coordinator.get_event_history()
+
+        self.assertEqual(len(events), 3)
+        self.assertEqual(
+            events[-1]["event_type"],
+            "progress_updated"
+        )
 
     def test_failed_progress_update_does_not_advance_time(self):
         self.coordinator.initialize()
@@ -178,6 +302,46 @@ class TestExecutionCoordinator(unittest.TestCase):
 
         self.assertEqual(state["completed_work"], 0)
         self.assertEqual(state["status"], "pending")
+
+    def test_complete_task_rolls_back_when_event_logging_fails(self):
+        self.coordinator.initialize()
+        self.coordinator.start_task("T1")
+        self.coordinator.update_progress("T1", 4)
+
+        original_state = self.coordinator.state_manager.get_task_state("T1")
+
+        with patch.object(
+            self.coordinator.event_log,
+            "record_event",
+            side_effect=RuntimeError("Simulated event write failure")
+        ):
+            with self.assertRaises(RuntimeError):
+                self.coordinator.complete_task("T1")
+
+        restored_state = self.coordinator.state_manager.get_task_state("T1")
+
+        self.assertEqual(
+            restored_state["status"],
+            original_state["status"]
+        )
+        self.assertEqual(
+            restored_state["completed_work"],
+            original_state["completed_work"]
+        )
+        self.assertEqual(
+            restored_state["remaining_work"],
+            original_state["remaining_work"]
+        )
+
+        events = self.coordinator.get_event_history()
+
+        self.assertEqual(len(events), 3)
+        self.assertEqual(
+            events[-1]["event_type"],
+            "progress_updated"
+        )
+
+
     def test_completion_event_is_not_duplicated(self):
         self.coordinator.initialize()
         self.coordinator.start_task("T1")
