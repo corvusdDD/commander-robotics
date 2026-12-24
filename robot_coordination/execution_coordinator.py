@@ -181,33 +181,139 @@ class ExecutionCoordinator:
 
         if report.get("status") == "failed":
 
+            rollback_errors = []
+
+            def restore(description, operation):
+                try:
+                    operation()
+                except Exception as error:
+                    rollback_errors.append({
+                        "operation": description,
+                        "error": str(error),
+                    })
+
+            # Restore robot states.
             for robot, available_at, failed in robot_snapshot:
-                robot.available_at = available_at
-                robot.failed = failed
+                restore(
+                    f"robot {robot.robot_id} available_at",
+                    lambda: setattr(
+                        robot,
+                        "available_at",
+                        available_at
+                    )
+                )
 
+                restore(
+                    f"robot {robot.robot_id} failed",
+                    lambda: setattr(
+                        robot,
+                        "failed",
+                        failed
+                    )
+                )
+
+            # Restore task states.
             for task, status, completed_work in task_snapshot:
-                task.status = status
-                task.completed_work = completed_work
+                restore(
+                    f"task {task.task_id} status",
+                    lambda: setattr(
+                        task,
+                        "status",
+                        status
+                    )
+                )
 
-            old_schedule.assignments[:] = (
-                schedule_snapshot["assignments"]
-            )
-            old_schedule.conflict_log[:] = (
-                schedule_snapshot["conflict_log"]
-            )
-            old_schedule.decision_log[:] = (
-                schedule_snapshot["decision_log"]
+                restore(
+                    f"task {task.task_id} completed_work",
+                    lambda: setattr(
+                        task,
+                        "completed_work",
+                        completed_work
+                    )
+                )
+
+            # Restore the original schedule.
+            restore(
+                "schedule assignments",
+                lambda: old_schedule.assignments.__setitem__(
+                    slice(None),
+                    schedule_snapshot["assignments"]
+                )
             )
 
-            self.scheduler.current_schedule = old_schedule
-            self.scheduler.occupancy = old_occupancy
-            old_occupancy._occ = occupancy_snapshot
+            restore(
+                "schedule conflict_log",
+                lambda: old_schedule.conflict_log.__setitem__(
+                    slice(None),
+                    schedule_snapshot["conflict_log"]
+                )
+            )
 
-            self.schedule = old_coordinator_schedule
-            self.current_time = old_current_time
+            restore(
+                "schedule decision_log",
+                lambda: old_schedule.decision_log.__setitem__(
+                    slice(None),
+                    schedule_snapshot["decision_log"]
+                )
+            )
+
+            # Restore scheduler references and occupancy.
+            restore(
+                "scheduler current_schedule",
+                lambda: setattr(
+                    self.scheduler,
+                    "current_schedule",
+                    old_schedule
+                )
+            )
+
+            restore(
+                "scheduler occupancy reference",
+                lambda: setattr(
+                    self.scheduler,
+                    "occupancy",
+                    old_occupancy
+                )
+            )
+
+            restore(
+                "occupancy data",
+                lambda: setattr(
+                    old_occupancy,
+                    "_occ",
+                    occupancy_snapshot
+                )
+            )
+
+            # Restore coordinator state.
+            restore(
+                "coordinator schedule",
+                lambda: setattr(
+                    self,
+                    "schedule",
+                    old_coordinator_schedule
+                )
+            )
+
+            restore(
+                "coordinator current_time",
+                lambda: setattr(
+                    self,
+                    "current_time",
+                    old_current_time
+                )
+            )
+
+            # Report whether rollback was complete.
+            report["rollback_status"] = (
+                "complete"
+                if not rollback_errors
+                else "incomplete"
+            )
+
+            report["rollback_errors"] = rollback_errors
 
             return report
-
         # ----------------------------------
         # 4. Synchronize successful recovery
         # ----------------------------------

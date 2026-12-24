@@ -2,6 +2,7 @@
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from copy import deepcopy
 
 from robot_coordination.execution_coordinator import ExecutionCoordinator
 from robot_coordination.models import Robot, Zone, Task
@@ -603,6 +604,190 @@ class TestExecutionCoordinator(unittest.TestCase):
         )
 
         # Simulation time and event history must be unchanged.
+        self.assertEqual(
+            coordinator.current_time,
+            old_current_time
+        )
+        self.assertEqual(
+            len(coordinator.get_event_history()),
+            old_event_count
+        )
+    def test_rollback_exception_does_not_silently_report_success(self):
+        coordinator, robots, tasks = (
+            self.create_recovery_coordinator()
+        )
+
+        coordinator.initialize()
+
+        # Capture robot states before fault injection.
+        robot_snapshot = [
+            (robot, robot.available_at, robot.failed)
+            for robot in robots
+        ]
+
+        # Capture task states.
+        task_snapshot = [
+            (task, task.status, task.completed_work)
+            for task in tasks
+        ]
+
+        # Capture schedule state.
+        old_schedule = coordinator.schedule
+        old_coordinator_schedule = coordinator.schedule
+        old_scheduler_schedule = coordinator.scheduler.current_schedule
+
+        schedule_assignments = list(
+            old_schedule.assignments
+        )
+        schedule_conflicts = list(
+            old_schedule.conflict_log
+        )
+        schedule_decisions = list(
+            old_schedule.decision_log
+        )
+
+        # Capture occupancy state.
+        old_occupancy = coordinator.scheduler.occupancy
+        old_occupancy_data = deepcopy(old_occupancy._occ)
+
+        # Capture coordinator history and time.
+        old_current_time = coordinator.current_time
+        old_event_count = len(
+            coordinator.get_event_history()
+        )
+
+        robot_r1 = robots[0]
+        original_setattr = type(robot_r1).__setattr__
+
+        rollback_phase = {"enabled": False}
+
+        def failing_setattr(instance, name, value):
+            if (
+                rollback_phase["enabled"]
+                and instance is robot_r1
+                and name == "failed"
+            ):
+                raise RuntimeError(
+                    "Simulated rollback failure"
+                )
+
+            original_setattr(instance, name, value)
+        original_recovery = (
+            coordinator.failure_recovery.recover_robot_failure
+        )
+
+        def recover_then_raise(*args, **kwargs):
+            result = original_recovery(*args, **kwargs)
+
+            if result["status"] not in {"success", "partial"}:
+                raise AssertionError(
+                    "Test setup did not produce successful recovery."
+                )
+
+            rollback_phase["enabled"] = True
+            raise RuntimeError(
+                "Simulated recovery exception"
+            )
+
+        with patch.object(
+            type(robot_r1),
+            "__setattr__",
+            failing_setattr
+        ):
+            with patch.object(
+                coordinator.failure_recovery,
+                "recover_robot_failure",
+                side_effect=recover_then_raise
+            ):
+                report = coordinator.recover_robot_failure(
+                    failed_robot_id="R1",
+                    simulation_time=5
+                )
+
+        # Recovery must be reported as failed.
+        self.assertEqual(
+            report["status"],
+            "failed"
+        )
+
+        # Rollback must explicitly report incomplete restoration.
+        self.assertEqual(
+            report["rollback_status"],
+            "incomplete"
+        )
+
+        self.assertTrue(
+            report["rollback_errors"]
+        )
+
+        self.assertTrue(
+            any(
+                error["operation"] == "robot R1 failed"
+                and "Simulated rollback failure" in error["error"]
+                for error in report["rollback_errors"]
+            )
+        )
+
+        # R1.failed cannot be restored because of the injected failure.
+        self.assertNotEqual(
+            robot_r1.failed,
+            robot_snapshot[0][2]
+        )
+
+        # Other robot fields must still be restored.
+        for robot, available_at, failed in robot_snapshot:
+            self.assertEqual(
+                robot.available_at,
+                available_at
+            )
+
+            if robot is not robot_r1:
+                self.assertEqual(
+                    robot.failed,
+                    failed
+                )
+
+        # All task states must still be restored.
+        for task, status, completed_work in task_snapshot:
+            self.assertEqual(task.status, status)
+            self.assertEqual(
+                task.completed_work,
+                completed_work
+            )
+
+        # Original schedule and its contents must be preserved.
+        self.assertIs(
+            coordinator.schedule,
+            old_coordinator_schedule
+        )
+        self.assertIs(
+            coordinator.scheduler.current_schedule,
+            old_scheduler_schedule
+        )
+        self.assertEqual(
+            old_schedule.assignments,
+            schedule_assignments
+        )
+        self.assertEqual(
+            old_schedule.conflict_log,
+            schedule_conflicts
+        )
+        self.assertEqual(
+            old_schedule.decision_log,
+            schedule_decisions
+        )
+
+        # Occupancy must be restored.
+        self.assertIs(
+            coordinator.scheduler.occupancy,
+            old_occupancy
+        )
+        self.assertEqual(
+            old_occupancy._occ,
+            old_occupancy_data
+        )
+
+        # Time and event history must remain unchanged.
         self.assertEqual(
             coordinator.current_time,
             old_current_time
