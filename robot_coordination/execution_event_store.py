@@ -90,58 +90,67 @@ class ExecutionEventStore:
                 """
             )
 
-    
-    def append_event(self, event):
-        """Persist an event with a database-assigned event ID."""
 
-        stored_event = dict(event)
+
+    def append_event(self, event):
+        results = self.append_events([event])
+        return results[0]
+
+    def append_events(self, events):
+        """Append multiple events in one SQLite transaction."""
+
+        stored_events = []
 
         with self._connect() as connection:
-            # Acquire the SQLite write lock before assigning an ID.
             connection.execute("BEGIN IMMEDIATE")
 
-            row = connection.execute(
-                """
-                SELECT COALESCE(MAX(event_id), 0) + 1
-                FROM execution_events
-                WHERE execution_id = ?
-                """,
-                (stored_event["execution_id"],)
-            ).fetchone()
+            for event in events:
+                stored_event = dict(event)
 
-            next_event_id = row[0]
-            stored_event["event_id"] = next_event_id
+                row = connection.execute(
+                    """
+                    SELECT COALESCE(MAX(event_id), 0) + 1
+                    FROM execution_events
+                    WHERE execution_id = ?
+                    """,
+                    (stored_event["execution_id"],)
+                ).fetchone()
 
-            connection.execute(
-                """
-                INSERT INTO execution_events (
-                    execution_id,
-                    event_id,
-                    event_type,
-                    timestamp,
-                    simulation_time,
-                    task_id,
-                    robot_id,
-                    details
+                stored_event["event_id"] = row[0]
+
+                connection.execute(
+                    """
+                    INSERT INTO execution_events (
+                        execution_id,
+                        event_id,
+                        event_type,
+                        timestamp,
+                        simulation_time,
+                        task_id,
+                        robot_id,
+                        details
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        stored_event["execution_id"],
+                        stored_event["event_id"],
+                        stored_event["event_type"],
+                        stored_event["timestamp"],
+                        stored_event["simulation_time"],
+                        stored_event["task_id"],
+                        stored_event["robot_id"],
+                        json.dumps(
+                            stored_event["details"],
+                            ensure_ascii=False
+                        ),
+                    )
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    stored_event["execution_id"],
-                    stored_event["event_id"],
-                    stored_event["event_type"],
-                    stored_event["timestamp"],
-                    stored_event["simulation_time"],
-                    stored_event["task_id"],
-                    stored_event["robot_id"],
-                    json.dumps(
-                        stored_event["details"],
-                        ensure_ascii=False
-                    ),
-                )
-            )
 
-        return stored_event
+                stored_events.append(stored_event)
+
+        return stored_events
+
 
 
     def get_events(

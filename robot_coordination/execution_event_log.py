@@ -1,7 +1,7 @@
-
-"""Commander Robotics - Execution Event Log V2.0.
+"""Commander Robotics - Execution Event Log V2.1.
 
 Persistent execution event logging with V1.0 API compatibility.
+Supports atomic batch event recording.
 Simulation only. No physical robot control.
 """
 
@@ -72,31 +72,67 @@ class ExecutionEventLog:
         robot_id: Optional[str] = None,
         details: Optional[dict] = None,
     ) -> dict:
+        """Record one event while preserving the original API."""
 
-        if event_type not in VALID_EVENT_TYPES:
-            raise ValueError(
-                f"Invalid event type: {event_type}"
+        results = self.record_events([
+            {
+                "event_type": event_type,
+                "simulation_time": simulation_time,
+                "task_id": task_id,
+                "robot_id": robot_id,
+                "details": details,
+            }
+        ])
+
+        return results[0]
+
+    def record_events(
+        self,
+        events: List[dict]
+    ) -> List[dict]:
+        """Record multiple events in one atomic store transaction."""
+
+        if not events:
+            return []
+
+        prepared_events = []
+
+        for event_data in events:
+            event_type = event_data.get("event_type")
+
+            if event_type not in VALID_EVENT_TYPES:
+                raise ValueError(
+                    f"Invalid event type: {event_type}"
+                )
+
+            simulation_time = event_data.get(
+                "simulation_time"
             )
 
-        if simulation_time is not None and simulation_time < 0:
-            raise ValueError(
-                "simulation_time cannot be negative"
-            )
+            if (
+                simulation_time is not None
+                and simulation_time < 0
+            ):
+                raise ValueError(
+                    "simulation_time cannot be negative"
+                )
 
-        event = {
-            "event_id": 0,
-            "execution_id": self.execution_id,
-            "event_type": event_type,
-            "timestamp": datetime.now(
-                timezone.utc
-            ).isoformat(),
-            "simulation_time": simulation_time,
-            "task_id": task_id,
-            "robot_id": robot_id,
-            "details": details or {},
-        }
+            prepared_events.append({
+                "event_id": 0,
+                "execution_id": self.execution_id,
+                "event_type": event_type,
+                "timestamp": datetime.now(
+                    timezone.utc
+                ).isoformat(),
+                "simulation_time": simulation_time,
+                "task_id": event_data.get("task_id"),
+                "robot_id": event_data.get("robot_id"),
+                "details": event_data.get("details") or {},
+            })
 
-        return self.store.append_event(event)
+        return self.store.append_events(
+            prepared_events
+        )
 
     def get_events(
         self,

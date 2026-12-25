@@ -113,6 +113,78 @@ class TestExecutionCoordinator(unittest.TestCase):
             "execution_created"
         )
 
+    def test_initialize_rolls_back_when_event_logging_fails(self):
+        original_schedule = self.coordinator.scheduler.current_schedule
+        original_occupancy = self.coordinator.scheduler.occupancy
+        original_occupancy_data = deepcopy(
+            original_occupancy._occ
+        )
+
+        original_robot_states = [
+            robot.available_at
+            for robot in self.robots
+        ]
+
+        original_task_states = [
+            (task.status, task.completed_work)
+            for task in self.tasks
+        ]
+
+        with patch.object(
+            self.coordinator.event_log,
+            "record_event",
+            side_effect=RuntimeError(
+                "Simulated event write failure"
+            )
+        ):
+            with self.assertRaises(RuntimeError):
+                self.coordinator.initialize()
+
+        # Coordinator state must be restored.
+        self.assertFalse(self.coordinator.initialized)
+        self.assertIsNone(self.coordinator.schedule)
+        self.assertEqual(self.coordinator.current_time, 0.0)
+
+        # Scheduler references must be restored.
+        self.assertIs(
+            self.coordinator.scheduler.current_schedule,
+            original_schedule
+        )
+
+        self.assertIs(
+            self.coordinator.scheduler.occupancy,
+            original_occupancy
+        )
+
+        self.assertEqual(
+            original_occupancy._occ,
+            original_occupancy_data
+        )
+
+        # Robot states must be restored.
+        self.assertEqual(
+            [
+                robot.available_at
+                for robot in self.robots
+            ],
+            original_robot_states
+        )
+
+        # Task states must be restored.
+        self.assertEqual(
+            [
+                (task.status, task.completed_work)
+                for task in self.tasks
+            ],
+            original_task_states
+        )
+
+        # No event should have been persisted.
+        self.assertEqual(
+            self.coordinator.event_log.get_event_count(),
+            0
+        )
+
     def test_start_task_updates_state_and_logs_event(self):
         self.coordinator.initialize()
 
@@ -680,6 +752,88 @@ class TestExecutionCoordinator(unittest.TestCase):
             )
         )
 
+    def test_recovery_rolls_back_when_batch_event_logging_fails(self):
+        coordinator, robots, tasks = self.create_recovery_coordinator()
+        coordinator.initialize()
+
+        robot_snapshot = [
+            (robot.available_at, robot.failed)
+            for robot in robots
+        ]
+        task_snapshot = [
+            (task.status, task.completed_work)
+            for task in tasks
+        ]
+
+        old_schedule = coordinator.scheduler.current_schedule
+        old_occupancy = coordinator.scheduler.occupancy
+        old_occupancy_data = deepcopy(old_occupancy._occ)
+        old_current_time = coordinator.current_time
+        old_events = coordinator.get_event_history()
+
+        with patch.object(
+            coordinator.event_log,
+            "record_events",
+            side_effect=RuntimeError(
+                "Simulated batch event write failure"
+            )
+        ) as mock_record_events:
+
+            result = coordinator.recover_robot_failure(
+                failed_robot_id="R1",
+                simulation_time=5
+            )
+
+        self.assertEqual(result["status"], "failed")
+        self.assertIn(
+            "Recovery event logging failed",
+            result["error"]
+        )
+        self.assertEqual(result["rollback_status"], "complete")
+        self.assertEqual(result["rollback_errors"], [])
+
+        self.assertEqual(
+            [
+                (robot.available_at, robot.failed)
+                for robot in robots
+            ],
+            robot_snapshot
+        )
+
+        self.assertEqual(
+            [
+                (task.status, task.completed_work)
+                for task in tasks
+            ],
+            task_snapshot
+        )
+
+        self.assertIs(
+            coordinator.scheduler.current_schedule,
+            old_schedule
+        )
+        self.assertIs(coordinator.schedule, old_schedule)
+
+        self.assertIs(
+            coordinator.scheduler.occupancy,
+            old_occupancy
+        )
+        self.assertEqual(
+            old_occupancy._occ,
+            old_occupancy_data
+        )
+
+        self.assertEqual(
+            coordinator.current_time,
+            old_current_time
+        )
+
+        self.assertEqual(
+            coordinator.get_event_history(),
+            old_events
+        )
+
+        mock_record_events.assert_called_once()
 
     def test_recovery_rolls_back_when_recovery_component_raises_after_mutation(self):
         coordinator, robots, tasks = (

@@ -62,34 +62,97 @@ class ExecutionCoordinator:
         self.current_time = 0.0
         self.initialized = False
 
+
     def initialize(self) -> dict:
-        """Create the initial schedule and execution event."""
+        """Create the initial schedule and execution event transactionally."""
 
         if self.initialized:
             raise RuntimeError(
                 "Execution session is already initialized."
             )
 
-        self.schedule = self.scheduler.schedule_tasks(
-            self.tasks
+        # Capture coordinator state.
+        original_schedule = self.schedule
+        original_initialized = self.initialized
+        original_time = self.current_time
+
+        # Capture scheduler state.
+        original_scheduler_schedule = (
+            self.scheduler.current_schedule
         )
 
-        self.initialized = True
-
-        self.event_log.record_event(
-            event_type="execution_created",
-            simulation_time=self.current_time,
-            details={
-                "execution_id": self.execution_id,
-                "total_tasks": len(self.tasks),
-                "assigned_tasks": len(
-                    self.schedule.assignments
-                ),
-                "makespan": self.schedule.makespan,
-            }
+        original_occupancy = self.scheduler.occupancy
+        original_occupancy_data = deepcopy(
+            original_occupancy._occ
         )
+
+        # Capture robot state.
+        original_robot_states = [
+            (robot, robot.available_at)
+            for robot in self.robots
+        ]
+
+        # Capture task state.
+        original_task_states = [
+            (
+                task,
+                task.status,
+                task.completed_work
+            )
+            for task in self.tasks
+        ]
+
+        try:
+            self.schedule = self.scheduler.schedule_tasks(
+                self.tasks
+            )
+
+            self.event_log.record_event(
+                event_type="execution_created",
+                simulation_time=self.current_time,
+                details={
+                    "execution_id": self.execution_id,
+                    "total_tasks": len(self.tasks),
+                    "assigned_tasks": len(
+                        self.schedule.assignments
+                    ),
+                    "makespan": self.schedule.makespan,
+                }
+            )
+
+            self.initialized = True
+
+        except Exception:
+            # Restore coordinator state.
+            self.schedule = original_schedule
+            self.initialized = original_initialized
+            self.current_time = original_time
+
+            # Restore scheduler state.
+            self.scheduler.current_schedule = (
+                original_scheduler_schedule
+            )
+
+            original_occupancy._occ.clear()
+            original_occupancy._occ.update(
+                deepcopy(original_occupancy_data)
+            )
+
+            self.scheduler.occupancy = original_occupancy
+
+            # Restore robot state.
+            for robot, available_at in original_robot_states:
+                robot.available_at = available_at
+
+            # Restore task state.
+            for task, status, completed_work in original_task_states:
+                task.status = status
+                task.completed_work = completed_work
+
+            raise
 
         return self.get_execution_report()
+
 
     def _require_initialized(self):
         if not self.initialized:
@@ -155,32 +218,10 @@ class ExecutionCoordinator:
         old_current_time = self.current_time
 
         # ----------------------------------
-        # 2. Execute recovery
+        # 2. Define rollback operation
         # ----------------------------------
 
-        try:
-            report = self.failure_recovery.recover_robot_failure(
-                failed_robot_id=failed_robot_id,
-                current_time=simulation_time,
-            )
-
-        except Exception as error:
-            report = {
-                "component": "failure_recovery",
-                "status": "failed",
-                "failure_event": {
-                    "failed_robot_id": failed_robot_id,
-                    "current_time": simulation_time,
-                },
-                "error": str(error),
-            }
-
-        # ----------------------------------
-        # 3. Roll back if recovery failed
-        # ----------------------------------
-
-        if report.get("status") == "failed":
-
+        def rollback(report):
             rollback_errors = []
 
             def restore(description, operation):
@@ -196,43 +237,31 @@ class ExecutionCoordinator:
             for robot, available_at, failed in robot_snapshot:
                 restore(
                     f"robot {robot.robot_id} available_at",
-                    lambda: setattr(
-                        robot,
-                        "available_at",
-                        available_at
-                    )
+                    lambda robot=robot, value=available_at:
+                        setattr(robot, "available_at", value)
                 )
 
                 restore(
                     f"robot {robot.robot_id} failed",
-                    lambda: setattr(
-                        robot,
-                        "failed",
-                        failed
-                    )
+                    lambda robot=robot, value=failed:
+                        setattr(robot, "failed", value)
                 )
 
             # Restore task states.
             for task, status, completed_work in task_snapshot:
                 restore(
                     f"task {task.task_id} status",
-                    lambda: setattr(
-                        task,
-                        "status",
-                        status
-                    )
+                    lambda task=task, value=status:
+                        setattr(task, "status", value)
                 )
 
                 restore(
                     f"task {task.task_id} completed_work",
-                    lambda: setattr(
-                        task,
-                        "completed_work",
-                        completed_work
-                    )
+                    lambda task=task, value=completed_work:
+                        setattr(task, "completed_work", value)
                 )
 
-            # Restore the original schedule.
+            # Restore the original schedule contents.
             restore(
                 "schedule assignments",
                 lambda: old_schedule.assignments.__setitem__(
@@ -257,7 +286,7 @@ class ExecutionCoordinator:
                 )
             )
 
-            # Restore scheduler references and occupancy.
+            # Restore scheduler references.
             restore(
                 "scheduler current_schedule",
                 lambda: setattr(
@@ -281,7 +310,7 @@ class ExecutionCoordinator:
                 lambda: setattr(
                     old_occupancy,
                     "_occ",
-                    occupancy_snapshot
+                    deepcopy(occupancy_snapshot)
                 )
             )
 
@@ -304,7 +333,6 @@ class ExecutionCoordinator:
                 )
             )
 
-            # Report whether rollback was complete.
             report["rollback_status"] = (
                 "complete"
                 if not rollback_errors
@@ -314,50 +342,107 @@ class ExecutionCoordinator:
             report["rollback_errors"] = rollback_errors
 
             return report
+
         # ----------------------------------
-        # 4. Synchronize successful recovery
+        # 3. Execute recovery
+        # ----------------------------------
+
+        try:
+            report = self.failure_recovery.recover_robot_failure(
+                failed_robot_id=failed_robot_id,
+                current_time=simulation_time,
+            )
+
+        except Exception as error:
+            report = {
+                "component": "failure_recovery",
+                "status": "failed",
+                "failure_event": {
+                    "failed_robot_id": failed_robot_id,
+                    "current_time": simulation_time,
+                },
+                "error": str(error),
+            }
+
+        # ----------------------------------
+        # 4. Roll back failed recovery
+        # ----------------------------------
+
+        if report.get("status") == "failed":
+            return rollback(report)
+
+        # ----------------------------------
+        # 5. Validate successful recovery
         # ----------------------------------
 
         if self.scheduler.current_schedule is None:
-            raise RuntimeError(
+            report["status"] = "failed"
+            report["error"] = (
                 "Recovery completed without a current schedule."
             )
 
+            return rollback(report)
+
+        # Synchronize coordinator state.
         self.schedule = self.scheduler.current_schedule
         self.current_time = simulation_time
 
         # ----------------------------------
-        # 5. Record recovery events
+        # 6. Prepare recovery event batch
         # ----------------------------------
 
-        self.event_log.record_event(
-            event_type="robot_failed",
-            simulation_time=self.current_time,
-            robot_id=failed_robot_id,
-            details={
-                "recovery_status": report["status"],
-                "summary": report.get("summary", {}),
-            },
-        )
+        recovery_events = [
+            {
+                "event_type": "robot_failed",
+                "simulation_time": self.current_time,
+                "robot_id": failed_robot_id,
+                "details": {
+                    "recovery_status": report["status"],
+                    "summary": report.get("summary", {}),
+                },
+            }
+        ]
 
         for assignment in report.get("reassigned_tasks", []):
-            self.event_log.record_event(
-                event_type="task_reassigned",
-                simulation_time=self.current_time,
-                task_id=assignment["task_id"],
-                robot_id=assignment["robot_id"],
-                details={
+            recovery_events.append({
+                "event_type": "task_reassigned",
+                "simulation_time": self.current_time,
+                "task_id": assignment["task_id"],
+                "robot_id": assignment["robot_id"],
+                "details": {
                     "failed_robot_id": failed_robot_id,
                     "start": assignment["start"],
                     "end": assignment["end"],
                     "reason": assignment["reason"],
                 },
+            })
+
+        # ----------------------------------
+        # 7. Commit all recovery events atomically
+        # ----------------------------------
+
+        try:
+            self.event_log.record_events(
+                recovery_events
             )
 
-        report["execution_report"] = self.get_execution_report()
+        except Exception as error:
+            report["status"] = "failed"
+            report["error"] = (
+                f"Recovery event logging failed: {error}"
+            )
+
+            return rollback(report)
+
+        # ----------------------------------
+        # 8. Return successful recovery report
+        # ----------------------------------
+
+        report["execution_report"] = (
+            self.get_execution_report()
+        )
 
         return report
-
 
     def _get_assignment(self, task_id: str):
         """Find the current assignment for a task."""

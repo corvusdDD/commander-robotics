@@ -208,7 +208,56 @@ class TestExecutionEventStore(unittest.TestCase):
             self.store.get_event_count("EXEC-002"),
             1
         )
-    
+
+
+    def test_append_events_assigns_sequential_ids(self):
+        events = [
+            self.make_event("EXEC-001", 999),
+            self.make_event(
+                "EXEC-001",
+                999,
+                event_type="task_reassigned",
+                task_id="T2"
+            )
+        ]
+
+        results = self.store.append_events(events)
+
+        self.assertEqual(
+            [event["event_id"] for event in results],
+            [1, 2]
+        )
+
+        stored_events = self.store.get_events("EXEC-001")
+
+        self.assertEqual(len(stored_events), 2)
+
+    def test_append_events_rolls_back_entire_batch_on_failure(self):
+        first_event = self.make_event("EXEC-001", 999)
+
+        second_event = self.make_event(
+            "EXEC-001",
+            999,
+            event_type="task_reassigned",
+            task_id="T2"
+        )
+
+        # This value cannot be serialized into JSON.
+        second_event["details"] = {
+            "invalid": object()
+        }
+
+        with self.assertRaises(TypeError):
+            self.store.append_events([
+                first_event,
+                second_event
+            ])
+
+        self.assertEqual(
+            self.store.get_event_count("EXEC-001"),
+            0
+        )
+
     def test_event_id_is_assigned_automatically(self):
         first = self.store.append_event(
             self.make_event("EXEC-001", 999)
