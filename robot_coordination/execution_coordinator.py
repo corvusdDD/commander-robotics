@@ -8,6 +8,7 @@ Simulation only. No physical robot control.
 
 from typing import Optional
 from copy import deepcopy
+from math import isfinite
 from .execution_event_log import ExecutionEventLog
 from .execution_monitor import ExecutionMonitor
 from .execution_state import ExecutionStateManager
@@ -169,6 +170,15 @@ class ExecutionCoordinator:
 
         self._require_initialized()
 
+        if (
+            isinstance(simulation_time, bool)
+            or not isinstance(simulation_time, (int, float))
+            or not isfinite(simulation_time)
+        ):
+            raise ValueError(
+                "simulation_time must be a finite number."
+            )
+
         if simulation_time < 0:
             raise ValueError(
                 "simulation_time cannot be negative."
@@ -200,6 +210,14 @@ class ExecutionCoordinator:
             )
             for task in self.state_manager.tasks.values()
         ]
+        original_task_states = {
+            task.task_id: {
+                "status": task.status,
+                "completed_work": task.completed_work,
+                "remaining_work": task.remaining_work,
+            }
+            for task in self.state_manager.tasks.values()
+        }
 
         old_schedule = self.scheduler.current_schedule
 
@@ -404,16 +422,31 @@ class ExecutionCoordinator:
         ]
 
         for assignment in report.get("reassigned_tasks", []):
+            task_id = assignment["task_id"]
+            task = self.state_manager.tasks[task_id]
+
+            previous_state = original_task_states[task_id]
+
             recovery_events.append({
                 "event_type": "task_reassigned",
                 "simulation_time": self.current_time,
-                "task_id": assignment["task_id"],
+                "task_id": task_id,
                 "robot_id": assignment["robot_id"],
                 "details": {
                     "failed_robot_id": failed_robot_id,
                     "start": assignment["start"],
                     "end": assignment["end"],
                     "reason": assignment["reason"],
+                    "previous_status": previous_state["status"],
+                    "new_status": task.status,
+                    "previous_completed_work": (
+                        previous_state["completed_work"]
+                    ),
+                    "completed_work": task.completed_work,
+                    "previous_remaining_work": (
+                        previous_state["remaining_work"]
+                    ),
+                    "remaining_work": task.remaining_work,
                 },
             })
 
@@ -498,7 +531,13 @@ class ExecutionCoordinator:
                 simulation_time=self.current_time,
                 task_id=task_id,
                 robot_id=assignment.robot_id,
-                details=state
+                details={
+                    **state,
+                    "previous_status": previous_status,
+                    "new_status": task.status,
+                    "previous_completed_work": previous_completed_work,
+                    "completed_work": task.completed_work,
+                }
             )
         except Exception:
             task.status = previous_status
@@ -521,13 +560,26 @@ class ExecutionCoordinator:
         new_time = self.current_time
 
         if simulation_time is not None:
+            if (
+                isinstance(simulation_time, bool)
+                or not isinstance(simulation_time, (int, float))
+                or not isfinite(simulation_time)
+            ):
+                raise ValueError(
+                    "simulation_time must be a finite number."
+                )
+
+            if simulation_time < 0:
+                raise ValueError(
+                    "simulation_time cannot be negative."
+                )
+
             if simulation_time < self.current_time:
                 raise ValueError(
                     "simulation_time cannot move backwards."
                 )
 
             new_time = simulation_time
-
         assignment = self._get_assignment(task_id)
 
         if assignment is None:
@@ -558,7 +610,17 @@ class ExecutionCoordinator:
                 simulation_time=new_time,
                 task_id=task_id,
                 robot_id=assignment.robot_id,
-                details=state
+                details={
+                    **state,
+                    "previous_status": previous_status,
+                    "new_status": task.status,
+                    "previous_completed_work": previous_completed_work,
+                    "completed_work": task.completed_work,
+                    "previous_remaining_work": (
+                        task.duration - previous_completed_work
+                    ),
+                    "remaining_work": task.remaining_work,
+                }
             )
         except Exception:
             task.status = previous_status
@@ -606,7 +668,17 @@ class ExecutionCoordinator:
                 simulation_time=self.current_time,
                 task_id=task_id,
                 robot_id=assignment.robot_id,
-                details=state
+                details={
+                    **state,
+                    "previous_status": previous_status,
+                    "new_status": task.status,
+                    "previous_completed_work": previous_completed_work,
+                    "completed_work": task.completed_work,
+                    "previous_remaining_work": (
+                        task.duration - previous_completed_work
+                    ),
+                    "remaining_work": task.remaining_work,
+                }
             )
         except Exception:
             task.status = previous_status

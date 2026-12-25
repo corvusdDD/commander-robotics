@@ -200,6 +200,12 @@ class TestExecutionCoordinator(unittest.TestCase):
             "task_started"
         )
 
+        details = events[-1]["details"]
+
+        self.assertEqual(details["previous_status"], "pending")
+        self.assertEqual(details["new_status"], "in_progress")
+        self.assertEqual(details["previous_completed_work"], 0)
+        self.assertEqual(details["completed_work"], 0)
 
     def test_start_task_rolls_back_when_event_logging_fails(self):
         self.coordinator.initialize()
@@ -251,6 +257,21 @@ class TestExecutionCoordinator(unittest.TestCase):
 
         self.assertEqual(report["simulation_time"], 5)
 
+        events = self.coordinator.get_event_history()
+
+        self.assertEqual(
+            events[-1]["event_type"],
+            "progress_updated"
+        )
+
+        details = events[-1]["details"]
+
+        self.assertEqual(details["previous_status"], "in_progress")
+        self.assertEqual(details["new_status"], "in_progress")
+        self.assertEqual(details["previous_completed_work"], 0)
+        self.assertEqual(details["completed_work"], 4)
+        self.assertEqual(details["previous_remaining_work"], 10)
+        self.assertEqual(details["remaining_work"], 6)
 
     def test_progress_update_rolls_back_when_event_logging_fails(self):
         self.coordinator.initialize()
@@ -375,6 +396,68 @@ class TestExecutionCoordinator(unittest.TestCase):
         self.assertEqual(state["completed_work"], 0)
         self.assertEqual(state["status"], "pending")
 
+    def test_non_finite_or_invalid_simulation_time_is_rejected(self):
+        invalid_times = [
+            float("nan"),
+            float("inf"),
+            float("-inf"),
+            "5",
+        ]
+
+        for index, invalid_time in enumerate(invalid_times):
+            with self.subTest(simulation_time=invalid_time):
+                database_path = (
+                    Path(self.temp_dir.name)
+                    / f"invalid_time_{index}.db"
+                )
+
+                coordinator = ExecutionCoordinator(
+                    robots=[
+                        Robot(
+                            robot_id="R1",
+                            capabilities={"transport", "inspection"},
+                            location="Z1"
+                        )
+                    ],
+                    zones={
+                        "Z1": Zone(zone_id="Z1")
+                    },
+                    tasks=[
+                        Task(
+                            task_id="T1",
+                            duration=10,
+                            required_capabilities={"transport"},
+                            zone="Z1"
+                        )
+                    ],
+                    execution_id=f"INVALID-TIME-{index}",
+                    database_path=database_path
+                )
+
+                coordinator.initialize()
+
+                initial_event_count = len(
+                    coordinator.event_log.events
+                )
+
+                with self.assertRaises(ValueError):
+                    coordinator.update_progress(
+                        "T1",
+                        1,
+                        simulation_time=invalid_time
+                    )
+
+                state = coordinator.state_manager.get_task_state("T1")
+                report = coordinator.get_execution_report()
+
+                self.assertEqual(state["status"], "pending")
+                self.assertEqual(state["completed_work"], 0)
+                self.assertEqual(report["simulation_time"], 0.0)
+                self.assertEqual(
+                    len(coordinator.event_log.events),
+                    initial_event_count
+                )
+
     def test_complete_task_rolls_back_when_event_logging_fails(self):
         self.coordinator.initialize()
         self.coordinator.start_task("T1")
@@ -417,7 +500,11 @@ class TestExecutionCoordinator(unittest.TestCase):
     def test_completion_event_is_not_duplicated(self):
         self.coordinator.initialize()
         self.coordinator.start_task("T1")
-
+        self.coordinator.update_progress(
+            "T1",
+            4,
+            simulation_time=5
+        )
         first = self.coordinator.complete_task("T1")
         second = self.coordinator.complete_task("T1")
 
@@ -432,6 +519,14 @@ class TestExecutionCoordinator(unittest.TestCase):
         ]
 
         self.assertEqual(len(completion_events), 1)
+        details = completion_events[0]["details"]
+
+        self.assertEqual(details["previous_status"], "in_progress")
+        self.assertEqual(details["new_status"], "completed")
+        self.assertEqual(details["previous_completed_work"], 4)
+        self.assertEqual(details["completed_work"], 10)
+        self.assertEqual(details["previous_remaining_work"], 6)
+        self.assertEqual(details["remaining_work"], 0)
 
     def test_cannot_operate_before_initialization(self):
         with self.assertRaises(RuntimeError):
@@ -593,6 +688,14 @@ class TestExecutionCoordinator(unittest.TestCase):
                 for event in events
             )
         )
+        reassigned_task_ids = {
+            event["task_id"]
+            for event in events
+            if event["event_type"] == "task_reassigned"
+        }
+
+        self.assertNotIn("T1", reassigned_task_ids)
+        self.assertNotIn("T2", reassigned_task_ids)
 
     def test_recovery_preserves_completed_work(self):
         coordinator, robots, tasks = (
@@ -630,6 +733,28 @@ class TestExecutionCoordinator(unittest.TestCase):
             6
         )
 
+        reassignment_events = [
+            event
+            for event in coordinator.event_log.events
+            if (
+                event.event_type == "task_reassigned"
+                and event.task_id == "T1"
+            )
+        ]
+
+        self.assertEqual(len(reassignment_events), 1)
+
+        details = reassignment_events[0].details
+
+        self.assertEqual(details["previous_status"], "in_progress")
+        self.assertEqual(details["new_status"], "pending")
+        self.assertEqual(details["previous_completed_work"], 4)
+        self.assertEqual(details["completed_work"], 4)
+        self.assertEqual(details["previous_remaining_work"], 6)
+        self.assertEqual(details["remaining_work"], 6)
+        self.assertEqual(details["failed_robot_id"], "R1")
+
+
     def test_recovery_rejects_backward_simulation_time(self):
         coordinator, robots, tasks = (
             self.create_recovery_coordinator()
@@ -652,6 +777,90 @@ class TestExecutionCoordinator(unittest.TestCase):
 
         self.assertFalse(robots[0].failed)
 
+    def test_recovery_rejects_non_finite_or_invalid_simulation_time(self):
+        coordinator, robots, tasks = (
+            self.create_recovery_coordinator()
+        )
+
+        coordinator.initialize()
+
+        invalid_times = [
+            float("nan"),
+            float("inf"),
+            float("-inf"),
+            "5",
+            True,
+            False,
+        ]
+
+        old_schedule = coordinator.scheduler.current_schedule
+        old_occupancy = coordinator.scheduler.occupancy
+        old_occupancy_data = {
+            key: list(value)
+            for key, value in old_occupancy._occ.items()
+        }
+
+        old_current_time = coordinator.current_time
+        old_events = coordinator.get_event_history()
+
+        old_robot_states = [
+            (robot.failed, robot.available_at)
+            for robot in robots
+        ]
+
+        old_task_states = [
+            (task.status, task.completed_work)
+            for task in tasks
+        ]
+
+        for invalid_time in invalid_times:
+            with self.subTest(simulation_time=invalid_time):
+                with self.assertRaises(ValueError):
+                    coordinator.recover_robot_failure(
+                        failed_robot_id="R1",
+                        simulation_time=invalid_time
+                    )
+
+                self.assertIs(
+                    coordinator.scheduler.current_schedule,
+                    old_schedule
+                )
+
+                self.assertIs(
+                    coordinator.scheduler.occupancy,
+                    old_occupancy
+                )
+
+                self.assertEqual(
+                    old_occupancy._occ,
+                    old_occupancy_data
+                )
+
+                self.assertEqual(
+                    coordinator.current_time,
+                    old_current_time
+                )
+
+                self.assertEqual(
+                    coordinator.get_event_history(),
+                    old_events
+                )
+
+                self.assertEqual(
+                    [
+                        (robot.failed, robot.available_at)
+                        for robot in robots
+                    ],
+                    old_robot_states
+                )
+
+                self.assertEqual(
+                    [
+                        (task.status, task.completed_work)
+                        for task in tasks
+                    ],
+                    old_task_states
+                )
 
     def test_recovery_rolls_back_after_scheduling_exception(self):
         coordinator, robots, tasks = (

@@ -8,6 +8,7 @@ Simulation only. No physical robot control.
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import List, Optional
+from math import isfinite
 
 from robot_coordination.execution_event_store import (
     ExecutionEventStore
@@ -109,13 +110,20 @@ class ExecutionEventLog:
                 "simulation_time"
             )
 
-            if (
-                simulation_time is not None
-                and simulation_time < 0
-            ):
-                raise ValueError(
-                    "simulation_time cannot be negative"
-                )
+            if simulation_time is not None:
+                if (
+                    isinstance(simulation_time, bool)
+                    or not isinstance(simulation_time, (int, float))
+                    or not isfinite(simulation_time)
+                ):
+                    raise ValueError(
+                        "simulation_time must be a finite number"
+                    )
+
+                if simulation_time < 0:
+                    raise ValueError(
+                        "simulation_time cannot be negative"
+                    )
 
             prepared_events.append({
                 "event_id": 0,
