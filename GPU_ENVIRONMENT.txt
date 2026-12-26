@@ -1,0 +1,14 @@
+﻿Commander Robotics GPU Environment
+
+Current verified environment:
+- Python: 3.15.2
+- PyTorch: 2.15.0+cu132
+- GPU: NVIDIA GeForce RTX 5070 Ti Laptop GPU
+- CUDA-enabled PyTorch build: cu132
+
+Important:
+Install PyTorch separately using a compatible official PyTorch
+CUDA wheel source. Do not assume the default PyPI source provides
+the exact existing CUDA build.
+
+The current working GPU environment should be preserved.

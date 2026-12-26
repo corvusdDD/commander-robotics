@@ -1,0 +1,5 @@
+﻿openai==3.68.0
+python-dotenv==1.2.4
+Pillow==13.0.0
+PyYAML==6.0.4
+jieba==0.42.1
