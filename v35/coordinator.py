@@ -21,6 +21,7 @@ for directory in (PROJECT_ROOT, CURRENT_DIR):
 # ==========================================
 
 from validator import validate_agent_result
+from agent_result import create_agent_result
 from incident_pipeline import run_incident_pipeline
 from memory_context import build_memory_context
 from models import ask_local_model
@@ -313,7 +314,7 @@ INSTRUCTIONS:
 
     def execute(self, task, incident_data=None, agent_override=None):
 
-                # Explicit agent selection for multi-agent workflows.
+        # Explicit agent selection for multi-agent workflows.
         # Normal tasks still use automatic routing.
 
         if agent_override is not None:
@@ -326,16 +327,19 @@ INSTRUCTIONS:
             )
 
             if agent_override not in allowed_agents:
-                return {
-                    "agent": "none",
-                    "status": "failed",
-                    "result": "",
-                    "validation": {
-                        "valid": False,
-                        "reason": "Invalid agent override."
-                    },
-                    "gpu": self.get_gpu_info()
+                result = create_agent_result(
+                    agent="none",
+                    status="failed",
+                    error="Invalid agent override."
+                )
+
+                result["validation"] = {
+                    "valid": False,
+                    "reason": "Invalid agent override."
                 }
+                result["gpu"] = self.get_gpu_info()
+
+                return result
 
             task_type = agent_override
 
@@ -392,16 +396,21 @@ INSTRUCTIONS:
 
         if agent is None:
 
-            return {
-                "agent": "none",
-                "status": "failed",
-                "result": "",
-                "validation": {
-                    "valid": False,
-                    "reason": "No suitable agent found."
-                },
-                "gpu": self.get_gpu_info()
+            error_message = "No suitable agent found."
+
+            result = create_agent_result(
+                agent="none",
+                status="failed",
+                error=error_message
+            )
+
+            result["validation"] = {
+                "valid": False,
+                "reason": error_message
             }
+            result["gpu"] = self.get_gpu_info()
+
+            return result
 
         # --------------------------------------
         # NORMAL AI TASK EXECUTION
@@ -419,7 +428,7 @@ INSTRUCTIONS:
             else:
                 print("[Memory] No relevant historical memory found.")
 
-                      # 2. Assess historical experience
+            # 2. Assess historical experience
             decision_context = self.retrieve_decision_context(task)
 
             # 3. Build enhanced task input
@@ -429,43 +438,75 @@ INSTRUCTIONS:
                 decision_context
             )
 
-            # 3. Execute selected AI agent
+            # 4. Execute selected AI agent
             print(f"[Coordinator] Selected agent: {task_type}")
 
-            result = agent(agent_input)
+            raw_result = agent(agent_input)
 
-            # 4. Build agent result
-            agent_result = {
+            # 5. Preserve the legacy validation interface
+            legacy_result = {
                 "agent": task_type,
                 "status": "success",
-                "result": result
+                "result": raw_result
             }
 
-            # 5. Validate agent output
-            validation = validate_agent_result(agent_result)
+            validation = validate_agent_result(legacy_result)
 
-            if not validation["valid"]:
-                agent_result["status"] = "failed"
+            # 6. Normalize the result using AgentResult contract
+            if validation["valid"]:
+
+                agent_result = create_agent_result(
+                    agent=task_type,
+                    status="success",
+                    result=raw_result
+                )
+
+            else:
+
+                error_message = validation.get(
+                    "reason",
+                    "Agent output validation failed."
+                )
+
+                agent_result = create_agent_result(
+                    agent=task_type,
+                    status="failed",
+                    error=error_message
+                )
 
             agent_result["validation"] = validation
 
-            # 6. Attach GPU information
+            # 7. Attach GPU information
             agent_result["gpu"] = self.get_gpu_info()
 
             return agent_result
 
         except Exception as error:
 
-            return {
-                "agent": task_type,
-                "status": "failed",
-                "result": "",
-                "validation": {
-                    "valid": False,
-                    "reason": str(error)
-                },
-                "gpu": self.get_gpu_info()
+            error_message = str(error).strip()
+
+            if not error_message:
+                error_message = (
+                    f"{type(error).__name__ or 'UnknownError'}: "
+                    "Agent execution failed."
+                )
+
+            validation = {
+                "valid": False,
+                "reason": error_message
             }
+
+            agent_result = create_agent_result(
+                agent=task_type,
+                status="failed",
+                error=error_message
+            )
+
+            agent_result["validation"] = validation
+            agent_result["gpu"] = self.get_gpu_info()
+
+            return agent_result
+
     # ==========================================
     # ROBOT SCHEDULING INTERFACE
     # ==========================================
