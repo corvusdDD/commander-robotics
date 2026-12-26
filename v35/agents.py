@@ -1,5 +1,4 @@
-
-import os
+﻿import os
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -15,8 +14,6 @@ PROJECT_DIR = BASE_DIR.parent
 
 load_dotenv(PROJECT_DIR / ".env")
 
-API_KEY = os.getenv("DEEPSEEK_API_KEY")
-
 BASE_URL = os.getenv(
     "DEEPSEEK_BASE_URL",
     "https://api.deepseek.com"
@@ -27,15 +24,34 @@ MODEL = os.getenv(
     "deepseek-chat"
 )
 
-if not API_KEY:
-    raise ValueError(
-        "DEEPSEEK_API_KEY not found in project .env"
+# Client is initialized only when a DeepSeek agent is invoked.
+_client = None
+
+
+def get_client():
+
+    global _client
+
+    if _client is not None:
+        return _client
+
+    # Reload environment configuration without overwriting
+    # environment variables already provided by the system.
+    load_dotenv(PROJECT_DIR / ".env", override=False)
+
+    api_key = os.getenv("DEEPSEEK_API_KEY")
+
+    if not api_key:
+        raise ValueError(
+            "DEEPSEEK_API_KEY not found in project .env"
+        )
+
+    _client = OpenAI(
+        api_key=api_key,
+        base_url=BASE_URL
     )
 
-client = OpenAI(
-    api_key=API_KEY,
-    base_url=BASE_URL
-)
+    return _client
 
 
 # =====================================
@@ -129,6 +145,8 @@ def create_agent(role):
     system_prompt = get_system_prompt(role)
 
     def agent(task):
+
+        client = get_client()
 
         response = client.chat.completions.create(
             model=MODEL,
