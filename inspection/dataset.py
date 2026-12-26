@@ -1,8 +1,10 @@
-
-from pathlib import Path
+﻿from pathlib import Path
 from PIL import Image
 
-from config import Config
+if __package__:
+    from .config import Config
+else:
+    from config import Config
 
 
 IMAGE_EXTENSIONS = {
@@ -14,25 +16,33 @@ IMAGE_EXTENSIONS = {
 }
 
 
-def scan_split(split="train"):
+def scan_split(split="train", config=None):
     """
     扫描 train 或 val 文件夹。
 
     返回格式：
-    [
-        (图片路径, 类别编号),
-        ...
-    ]
+        [
+            (图片路径, 类别编号),
+            ...
+        ]
 
-    类别编号：
-    OK = 0
-    DEFECT = 1
+    类别编号由 config.classes 的顺序决定。
+    默认：
+        OK = 0
+        DEFECT = 1
     """
 
-    config = Config()
+    if split not in ("train", "val"):
+        raise ValueError(
+            "split 必须是 'train' 或 'val'"
+        )
+
+    if config is None:
+        config = Config.load()
+
     split_dir = config.data_root / split
 
-    if not split_dir.exists():
+    if not split_dir.is_dir():
         raise FileNotFoundError(
             f"找不到数据目录：{split_dir}"
         )
@@ -42,7 +52,7 @@ def scan_split(split="train"):
     for label_index, class_name in enumerate(config.classes):
         class_dir = split_dir / class_name
 
-        if not class_dir.exists():
+        if not class_dir.is_dir():
             raise FileNotFoundError(
                 f"找不到类别目录：{class_dir}"
             )
@@ -54,7 +64,6 @@ def scan_split(split="train"):
             if path.suffix.lower() not in IMAGE_EXTENSIONS:
                 continue
 
-            # 验证图片是否能够正常打开
             try:
                 with Image.open(path) as image:
                     image.verify()
@@ -67,15 +76,16 @@ def scan_split(split="train"):
     return samples
 
 
-def summarize_dataset():
+def summarize_dataset(config=None):
     """
     统计训练集和验证集中的图片数量。
     """
 
-    config = Config()
+    if config is None:
+        config = Config.load()
 
     for split in ("train", "val"):
-        samples = scan_split(split)
+        samples = scan_split(split, config=config)
 
         print(f"\n{split.upper()} 数据集")
 
