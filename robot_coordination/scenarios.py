@@ -1,14 +1,8 @@
 
 """合成仿真场景：示例数据，非真实机器人测试。"""
 
-try:
-    from .models import Task, Robot, Zone
-except ImportError:
-    from models import Task, Robot, Zone
-try:
-    from .scheduler import SafetyConstraintLayer
-except ImportError:
-    from scheduler import SafetyConstraintLayer
+from .models import Task, Robot, Zone
+from .scheduler import SafetyConstraintLayer
 
 
 def scenario_basic():

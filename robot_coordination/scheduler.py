@@ -8,10 +8,7 @@ from __future__ import annotations
 
 from typing import Dict, List, Optional, Tuple
 
-try:
-    from .models import Task, Robot, Zone, Assignment, Schedule
-except ImportError:
-    from models import Task, Robot, Zone, Assignment, Schedule
+from .models import Task, Robot, Zone, Assignment, Schedule
 
 
 class ZoneOccupancyTable:

@@ -1,9 +1,9 @@
 
 """Commander Robotics 多机器人协作调度演示。"""
 
-from models import Schedule
-from scheduler import AuctionScheduler
-from scenarios import scenario_basic, scenario_human_presence
+from .models import Schedule
+from .scheduler import AuctionScheduler
+from .scenarios import scenario_basic, scenario_human_presence
 
 
 def run_scenario(name, scenario_factory):
