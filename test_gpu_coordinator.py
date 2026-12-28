@@ -1,51 +1,73 @@
-
-import sys
+﻿import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(ROOT / "v35"))
+V35_DIR = str(ROOT / "v35")
+
+if V35_DIR not in sys.path:
+    sys.path.insert(0, V35_DIR)
 
 from coordinator import TaskCoordinator
-from gpu_manager import GPUManager
 
 
-def research_agent(task):
-    return "Research completed: " + task
+class FakeGPUManager:
+    def __init__(self):
+        self.call_count = 0
+
+    def get_gpu_info(self):
+        self.call_count += 1
+        return {
+            "available": True,
+            "name": "Mock GPU",
+            "total_memory_gb": 12.0,
+            "free_memory_gb": 10.0,
+            "device": "cuda:0"
+        }
 
 
-gpu_manager = GPUManager()
+class FailingGPUManager:
+    def get_gpu_info(self):
+        raise RuntimeError("Mock GPU failure")
 
-agents = {
-    "research": research_agent
-}
 
-commander = TaskCoordinator(
-    agents=agents,
-    gpu_manager=gpu_manager
-)
+def test_gpu_info_without_manager():
+    commander = TaskCoordinator(
+        agents={},
+        gpu_manager=None
+    )
 
-result = commander.execute(
-    "Research industrial robot automation"
-)
+    result = commander.get_gpu_info()
 
-print("\n===== COMMANDER GPU INTEGRATION =====")
-print("\nAGENT:")
-print(result["agent"])
+    assert result["connected"] is False
+    assert result["message"] == "GPU Manager not connected"
 
-print("\nSTATUS:")
-print(result["status"])
 
-print("\nGPU INFORMATION:")
-print(result["gpu"])
+def test_gpu_info_with_manager():
+    fake_gpu = FakeGPUManager()
 
-print("\nVALIDATION:")
-print(result["validation"])
+    commander = TaskCoordinator(
+        agents={},
+        gpu_manager=fake_gpu
+    )
 
-if (
-    result["validation"]["valid"]
-    and result["gpu"].get("connected")
-    and result["gpu"].get("available")
-):
-    print("\nCOMMANDER GPU INTEGRATION PASSED")
-else:
-    print("\nCOMMANDER GPU INTEGRATION FAILED")
+    result = commander.get_gpu_info()
+
+    assert result["connected"] is True
+    assert result["available"] is True
+    assert result["name"] == "Mock GPU"
+    assert result["device"] == "cuda:0"
+    assert fake_gpu.call_count == 1
+
+
+def test_gpu_info_when_manager_fails():
+    commander = TaskCoordinator(
+        agents={},
+        gpu_manager=FailingGPUManager()
+    )
+
+    result = commander.get_gpu_info()
+
+    assert result["connected"] is False
+    assert result["error"] == "Mock GPU failure"
