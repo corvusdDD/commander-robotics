@@ -1,88 +1,74 @@
+import memory_retrieval
 
 from coordinator import TaskCoordinator
 
 
-# ==========================================
-# MOCK AGENT
-# ==========================================
+def test_memory_context_injection_uses_isolated_history(monkeypatch):
+    test_task = (
+        "Research how AI can improve quality inspection "
+        "in an automotive parts factory."
+    )
 
-captured_input = ""
+    historical_result = repr({
+        "result": (
+            "Proposed AI quality inspection improvements. "
+            "Estimated benefits are illustrative. "
+            "Not deployed in a real factory."
+        ),
+        "validation": {
+            "valid": True
+        }
+    })
 
+    historical_missions = [
+        (
+            101,
+            "Research AI quality inspection for automotive parts factory",
+            "success",
+            historical_result,
+            "2026-12-20T10:00:00"
+        )
+    ]
 
-def mock_agent(agent_input):
+    retrieval_calls = []
 
-    global captured_input
+    def fake_get_recent_missions(limit=10):
+        retrieval_calls.append(limit)
+        return historical_missions[:limit]
 
-    captured_input = agent_input
+    monkeypatch.setattr(
+        memory_retrieval,
+        "get_recent_missions",
+        fake_get_recent_missions
+    )
 
-    print("\n[Mock Agent] Received task successfully.")
+    captured = {}
 
-    return "Memory integration test completed."
+    def mock_agent(agent_input):
+        captured["agent_input"] = agent_input
+        return "Memory integration test completed."
 
+    coordinator = TaskCoordinator(
+        agents={
+            "research": mock_agent
+        }
+    )
 
-# ==========================================
-# TEST TASK
-# ==========================================
+    result = coordinator.execute(test_task)
 
-# This task matches a historical mission
-# previously stored in Commander Memory.
+    assert result["status"] == "success"
 
-test_task = (
-    "Research how AI can improve quality inspection "
-    "in an automotive parts factory. "
-    "Then propose a practical Python implementation "
-    "and produce a final report."
-)
+    assert "agent_input" in captured
 
+    agent_input = captured["agent_input"]
 
-# ==========================================
-# INITIALIZE COORDINATOR
-# ==========================================
+    assert "HISTORICAL MEMORY:" in agent_input
+    assert "Historical Mission ID:\n101" in agent_input
+    assert "Research AI quality inspection" in agent_input
 
-coordinator = TaskCoordinator(
-    agents={
-        "report": mock_agent
-    }
-)
+    assert "COMMANDER INTELLIGENT DECISION ENGINE" in agent_input
+    assert "Mission ID: 101" in agent_input
+    assert "cautious_reference_only" in agent_input
 
-
-# ==========================================
-# EXECUTE TEST
-# ==========================================
-
-print("===================================")
-print("COMMANDER MEMORY INTEGRATION TEST")
-print("===================================")
-
-result = coordinator.execute(test_task)
-
-
-# ==========================================
-# VERIFY MEMORY INJECTION
-# ==========================================
-
-print("\n========== TEST RESULTS ==========")
-
-memory_received = (
-    "HISTORICAL MEMORY:" in captured_input
-)
-
-historical_mission_found = (
-    "Historical Mission ID:" in captured_input
-)
-
-print("Agent received historical memory:", memory_received)
-
-print("Historical mission details found:", historical_mission_found)
-
-print("Coordinator execution status:", result["status"])
-
-if memory_received and historical_mission_found:
-
-    print("\nPASS: Memory injection successful.")
-
-else:
-
-    print("\nFAIL: Memory injection needs investigation.")
-
-print("\n===================================")
+    assert len(retrieval_calls) >= 2
+    assert all(isinstance(limit, int) for limit in retrieval_calls)
