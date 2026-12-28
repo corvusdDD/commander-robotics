@@ -1324,6 +1324,106 @@ class TestExecutionCoordinator(unittest.TestCase):
             old_event_count
         )
 
+
+
+    def test_fail_task_updates_state_and_logs_event(self):
+        self.coordinator.initialize()
+        self.coordinator.start_task("T1")
+        self.coordinator.update_progress("T1", 3)
+
+        state = self.coordinator.fail_task("T1")
+
+        self.assertEqual(state["status"], "failed")
+        self.assertEqual(state["completed_work"], 3)
+        self.assertEqual(state["remaining_work"], 7)
+
+        events = self.coordinator.event_log.get_events(
+            event_type="task_failed",
+            task_id="T1"
+        )
+
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["event_type"], "task_failed")
+        self.assertEqual(events[0]["task_id"], "T1")
+        self.assertEqual(events[0]["robot_id"], "R1")
+        self.assertEqual(events[0]["details"]["previous_status"], "in_progress")
+        self.assertEqual(events[0]["details"]["new_status"], "failed")
+        self.assertEqual(events[0]["details"]["completed_work"], 3)
+
+    def test_fail_task_rolls_back_when_event_logging_fails(self):
+        self.coordinator.initialize()
+        self.coordinator.start_task("T1")
+        self.coordinator.update_progress("T1", 4)
+
+        task = self.coordinator.state_manager.tasks["T1"]
+        previous_status = task.status
+        previous_completed_work = task.completed_work
+        previous_event_count = self.coordinator.event_log.get_event_count()
+
+        with patch.object(
+            self.coordinator.event_log,
+            "record_event",
+            side_effect=RuntimeError("Simulated event logging failure")
+        ):
+            with self.assertRaises(RuntimeError):
+                self.coordinator.fail_task("T1")
+
+        self.assertEqual(task.status, previous_status)
+        self.assertEqual(task.completed_work, previous_completed_work)
+        self.assertEqual(
+            self.coordinator.event_log.get_event_count(),
+            previous_event_count
+        )
+
+    def test_fail_task_does_not_duplicate_failure_event(self):
+        self.coordinator.initialize()
+
+        first_state = self.coordinator.fail_task("T1")
+        second_state = self.coordinator.fail_task("T1")
+
+        self.assertEqual(first_state["status"], "failed")
+        self.assertEqual(second_state["status"], "failed")
+
+        events = self.coordinator.event_log.get_events(
+            event_type="task_failed",
+            task_id="T1"
+        )
+
+        self.assertEqual(len(events), 1)
+
+    def test_fail_task_rejects_completed_task(self):
+        self.coordinator.initialize()
+        self.coordinator.start_task("T1")
+        self.coordinator.update_progress("T1", 10)
+
+        with self.assertRaises(ValueError):
+            self.coordinator.fail_task("T1")
+
+        state = self.coordinator.state_manager.get_task_state("T1")
+        self.assertEqual(state["status"], "completed")
+
+        events = self.coordinator.event_log.get_events(
+            event_type="task_failed",
+            task_id="T1"
+        )
+
+        self.assertEqual(len(events), 0)
+
+    def test_fail_task_rejects_unknown_task(self):
+        self.coordinator.initialize()
+
+        previous_event_count = (
+            self.coordinator.event_log.get_event_count()
+        )
+
+        with self.assertRaises(ValueError):
+            self.coordinator.fail_task("UNKNOWN_TASK")
+
+        self.assertEqual(
+            self.coordinator.event_log.get_event_count(),
+            previous_event_count
+        )
+
 if __name__ == "__main__":
     unittest.main()
 

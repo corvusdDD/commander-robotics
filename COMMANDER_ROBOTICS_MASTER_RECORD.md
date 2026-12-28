@@ -317,6 +317,18 @@ DeepSeek 客户端不再要求在创建 Agent 时立即初始化。
 - 不写入持久化数据库。
 - 不调用真实 AI API。
 
+## 7.7 ExecutionCoordinator 失败任务处理（V4.2.1）
+
+文件：robot_coordination/execution_coordinator.py
+
+新增 fail_task(task_id) 方法，支持任务失败状态更新、失败事件记录和事件记录失败时的状态回滚。
+
+已覆盖以下测试：正常失败、事件记录失败回滚、重复失败不重复记录、拒绝将已完成任务标记为失败、拒绝未知任务 ID。
+
+任务失败后保留已完成工作量；未分配机器人的任务允许 robot_id 为空。
+
+该能力属于仿真执行核心，不代表真实机器人控制能力。
+
 ---
 
 # 8. 当前测试基线
@@ -324,7 +336,7 @@ DeepSeek 客户端不再要求在创建 Agent 时立即初始化。
 最近一次完整测试结果：
 
 ```text
-174 passed
+179 passed
 1 warning
 16 subtests passed
 ```
@@ -463,8 +475,8 @@ robot_coordination/execution_coordinator.py
 2. 新接口是一个 ExecutionCoordinator 实例对应一个执行会话。
 3. 旧接口允许独立创建 ExecutionStateManager。
 4. 新接口要求完整初始化机器人执行会话。
-5. 旧接口有 `fail_robot_task()`。
-6. 新接口目前没有完全对应的公开方法。
+5. 旧接口使用 `fail_robot_task()`，新接口使用 `fail_task()`。
+6. 新接口已经具备失败任务处理能力，但方法命名、参数和返回语义仍需由兼容层适配。
 7. 旧 `update_robot_task_progress()` 在任务完成时保留进度事件和完成事件。
 8. 新接口的完成事件语义不同，需要兼容审查。
 9. 旧接口支持按事件类型和任务 ID 过滤事件。
@@ -822,16 +834,24 @@ Backup
 
 **当前阶段：V4.2 Coordinator Architecture Decoupling。**
 
+V4.2.1 已完成：
+
+- 新增 ExecutionCoordinator.fail_task()。
+- 新增 5 项失败任务测试。
+- ExecutionCoordinator 测试：29 passed，10 subtests passed。
+- 全项目测试：179 passed，1 warning，16 subtests passed。
+- 尚未接入旧 TaskCoordinator，尚未建立 RobotExecutionService。
+
 下一步不是立即重写 `coordinator.py`。
 
 先完成：
 
-1. 审查新 `ExecutionCoordinator` 的完整状态变更和故障恢复行为。
-2. 审查 `ExecutionEventLog` 的事件记录、查询和过滤接口。
-3. 对照旧版 Robot Execution Integration Tests。
-4. 列出完整兼容性清单。
-5. 确定 `RobotExecutionService` 的接口设计。
-6. 再编写兼容层和测试。
+1. 对照旧版 Robot Execution Integration Tests，核实新旧接口的实际行为差异。
+2. 检查新旧失败任务接口的参数、返回值和事件语义。
+3. 完成兼容性清单，覆盖多执行会话、独立状态管理、进度与完成事件、事件过滤、返回结构和故障恢复。
+4. 确定 RobotExecutionService 的职责、内部状态管理方式和公开接口。
+5. 先为兼容层编写测试，再逐步实现委托。
+6. 保留旧 TaskCoordinator 接口，避免未经验证的大规模重写。
 
 验收标准：
 

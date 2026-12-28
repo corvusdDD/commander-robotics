@@ -687,6 +687,59 @@ class ExecutionCoordinator:
 
         return state
 
+    def fail_task(self, task_id: str) -> dict:
+        """Mark a task as failed and record the event transactionally."""
+
+        self._require_initialized()
+
+        # Validate the task ID using the state manager's public interface.
+        self.state_manager.get_task_state(task_id)
+
+        task = self.state_manager.tasks[task_id]
+
+        previous_status = task.status
+        previous_completed_work = task.completed_work
+        previous_remaining_work = task.remaining_work
+
+        # Avoid duplicate failure events.
+        if previous_status == "failed":
+            return self.state_manager.get_task_state(task_id)
+
+        # A completed task cannot be marked as failed.
+        state = self.state_manager.fail_task(task_id)
+
+        assignment = self._get_assignment(task_id)
+
+        robot_id = (
+            assignment.robot_id
+            if assignment is not None
+            else None
+        )
+
+        try:
+            self.event_log.record_event(
+                event_type="task_failed",
+                simulation_time=self.current_time,
+                task_id=task_id,
+                robot_id=robot_id,
+                details={
+                    **state,
+                    "previous_status": previous_status,
+                    "new_status": task.status,
+                    "previous_completed_work": previous_completed_work,
+                    "completed_work": task.completed_work,
+                    "previous_remaining_work": previous_remaining_work,
+                    "remaining_work": task.remaining_work,
+                }
+            )
+
+        except Exception:
+            # Restore the task if event recording fails.
+            task.status = previous_status
+            task.completed_work = previous_completed_work
+            raise
+
+        return state
 
     def get_execution_report(self) -> dict:
         """Return the current monitoring report."""
